@@ -56,6 +56,7 @@
 
   # Select the ramdisk layout used by this entry point.
 !if $(NX769J_POWER_ON_MENU) == 1
+  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
   INF nx769jPkg/Drivers/Nx769jRecoveryFatDxe/Nx769jPowerOnFatDxe.inf
 !elseif $(NX769J_RECOVERY_MENU) == 1
   INF nx769jPkg/Drivers/Nx769jRecoveryFatDxe/Nx769jRecoveryFatDxe.inf

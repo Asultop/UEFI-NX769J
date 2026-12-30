@@ -10,20 +10,19 @@ NxTrampoline:
     msr daifset, #0xf
     mov x15, #1
     bl android_mark
-    ldp x4, x5, [x2]
-    ldp x6, x7, [x2, #16]
-    ldp x8, x9, [x2, #32]
-    ldp x10, x11, [x2, #48]
-    stp x4, x5, [x1]
-    stp x6, x7, [x1, #16]
-    stp x8, x9, [x1, #32]
-    stp x10, x11, [x1, #48]
+    // Raw Tango image follows the packed FAT, beyond its destination.
+    mov x12, x1
+    ldr x13, =37089200
+4:  ldp x4, x5, [x2], #16
+    stp x4, x5, [x12], #16
+    subs x13, x13, #16
+    b.ne 4b
     mrs x4, ctr_el0
     ubfx x4, x4, #16, #4
     mov x5, #4
     lsl x5, x5, x4
     mov x4, x1
-    add x6, x1, #64
+    mov x6, x12
 1:  dc cvac, x4
     add x4, x4, x5
     cmp x4, x6

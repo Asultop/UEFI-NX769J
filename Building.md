@@ -36,6 +36,14 @@ git -C "$DEV" apply --check "$U/Resources/DevicePatches/DarwinBoot-e27fa7b.patch
 git -C "$DEV" apply "$U/Resources/DevicePatches/DarwinBoot-e27fa7b.patch"
 ~~~
 
+Apply the map checker update once and mirror the new map into the disposable device tree for board preflight.
+
+~~~sh
+git -C "$DEV" apply "$U/Resources/DevicePatches/InPlace-map.patch"
+MAP=Platforms/ZTE/nx769jPkg/Library/MemoryMapLib/MemoryMapLib.c
+cp "$U/$MAP" "$DEV/firmware/$MAP"
+~~~
+
 ## Local firmware inputs
 
 Place the matching stock uefi.img and vendor_boot.img in the STOCK directory. Use a fresh output tree. The wrapper verifies the extracted DTB and all 52 driver hashes against proprietary-files.txt before compilation.
@@ -55,15 +63,26 @@ python3 build_uefi.py --core "$CORE" --device "$DEV" --edk2 "$EDK" \
   --out "$U/out" --clang-bin /usr/lib/llvm-18/bin
 ~~~
 
-The wrapper builds BootShim and the power-on menu, then runs the UniXNU firmware target with board preflight enabled. Use the same command with --verify-only to repeat the host checks on an existing build. The output is Build/nx769jPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd.
+The wrapper builds the power-on menu, then runs the UniXNU firmware target with board preflight enabled. Use the same command with --verify-only to repeat the host checks on an existing build. The output is Build/nx769jPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd.
 
-The firmware config records Android boot v4. The device's generic bootimg settings override it with v0. Image assembly and the separate power-on packaging workflow remain in the device repository. This procedure stops at the FD.
+## Assemble the Android v4 image
 
-## Optional QEMU relocation test
+Set FRAME09 to the verified local Frame 09 trial directory, AVBTOOL to the matching avbtool.py and OUT to a new output directory. The packer checks the source and tool SHA-256 pins. It builds the entry with the final FD checksum and image length. Use the matching Linux BaseTools and LLVM utilities on PATH.
 
 ~~~sh
-python3 Resources/Scripts/check-shim.py BootShim/BootShim.bin \
-  Build/nx769jPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd
+python3 Resources/Scripts/pack-frame09.py --core "$CORE" --edk2 "$EDK" \
+  --source "$FRAME09/handset/readback/boot.img" --avbtool "$AVBTOOL" \
+  --frame-report "$FRAME09/candidate/repack.json" --out "$OUT"
+python3 Resources/Scripts/test-inplace.py "$OUT" Resources/DTBs/nx769j.dtb \
+  --qemu "$QEMU_AARCH64"
 ~~~
 
-Use --qemu to supply the executable path. The test starts a local AArch64 virt machine under TCG, loads the combined shim and FD at 0x48000000, stops at 0xA7100000, and compares guest memory with the original FD. The breakpoint precedes the first firmware instruction. This test does not emulate SM8650 peripherals.
+The packer verifies the AVB hash footer (algorithm NONE) and compares the decoded FAT from boot.img with the original 128 MiB payload. For the separate Windows menu fixture run from the matching GopV2 checkout with its scripts, tools and UniXNU scripts on PYTHONPATH. Supply absolute paths to the local Test.efi, QEMU directory and a fresh result directory.
+
+~~~sh
+python "$U/Resources/Scripts/test-frame09-menu.py" --boot "$OUT/boot.img" \
+  --report "$OUT/repack.json" --fixture "$TEST_EFI" --qemu "$QEMU_DIR" \
+  --out "$RESULTS" --gib 14 --require-posters
+~~~
+
+These checks stop at the FD and Android entries or exercise individual menu paths under QEMU. They do not emulate the SM8650. The legacy relocation test and generic device bootimg packer do not cover this layout.

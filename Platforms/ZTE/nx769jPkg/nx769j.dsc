@@ -75,8 +75,7 @@
   #
   # UEFI Stack
   #
-  # Above the firmware volume at 0xA7100000 + 0x300000. Reconcile against the
-  # Lanai memory map and the contiguous-splash reservation before first boot.
+  # The stack remains below the in-place FD and expanded payload.
   #
   gArmPlatformTokenSpaceGuid.PcdCPUCoresStackBase|0xA760D000
   gArmPlatformTokenSpaceGuid.PcdCPUCorePrimaryStackSize|0x40000

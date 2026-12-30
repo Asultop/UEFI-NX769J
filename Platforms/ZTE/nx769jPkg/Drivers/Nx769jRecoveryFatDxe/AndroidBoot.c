@@ -14,7 +14,10 @@
 extern UINT8 NxTrampoline[], NxTrampolineEnd[];
 extern VOID EFIAPI NxAndroidExitMark(VOID);
 STATIC EFI_GUID mBootGuid = NX_ANDROID_BOOT_GUID;
-STATIC struct nx_boot_info *mInfo = (VOID *)(UINTN)(NX_BASE + NX_INFO);
+#include <Library/HobLib.h>
+STATIC struct nx_boot_info mSaved;
+STATIC struct nx_boot_info *mInfo = &mSaved;
+STATIC UINTN mImage;
 
 
 typedef VOID (EFIAPI *LINUX_JUMP)(UINTN Fdt, UINTN Kernel, VOID *Header, UINT64 EntrySctlr);
@@ -49,7 +52,7 @@ STATIC BOOLEAN IdentityMapped(UINTN Address)
 
 STATIC BOOLEAN InputCrc(UINT32 *Kernel, UINT32 *Fdt, UINT32 *Initrd)
 {
-  return !EFI_ERROR(gBS->CalculateCrc32((VOID *)(UINTN)NX_BASE, mInfo->file_size, Kernel)) &&
+  return !EFI_ERROR(gBS->CalculateCrc32((VOID *)(UINTN)mImage, mInfo->file_size, Kernel)) &&
     !EFI_ERROR(gBS->CalculateCrc32((VOID *)(UINTN)mInfo->fdt, mInfo->fdt_size, Fdt)) &&
     !EFI_ERROR(gBS->CalculateCrc32((VOID *)(UINTN)mInfo->initrd, mInfo->initrd_size, Initrd));
 }
@@ -80,12 +83,13 @@ STATIC EFI_STATUS EFIAPI BootAndroid(EFI_HANDLE ImageHandle)
   if (EFI_ERROR(Status)) goto Failed;
   CopyMem((VOID *)(UINTN)Page, NxTrampoline, CodeSize);
   InvalidateInstructionCacheRange((VOID *)(UINTN)Page, CodeSize);
-  WriteBackDataCacheRange((VOID *)(UINTN)NX_BASE, mInfo->file_size);
+  WriteBackDataCacheRange((VOID *)(UINTN)mImage, mInfo->file_size);
   WriteBackDataCacheRange((VOID *)(UINTN)mInfo->fdt, mInfo->fdt_size);
   WriteBackDataCacheRange((VOID *)(UINTN)mInfo->initrd, mInfo->initrd_size);
   UINTN OriginalFdt = mInfo->fdt;
   UINT64 OriginalSctlr = mInfo->entry_sctlr;
-  VOID *Header = mInfo->linux_header;
+  // The detached trampoline copies the entire original Image after ExitBootServices.
+  VOID *Header = (VOID *)mImage;
   Status = gBS->GetMemoryMap(&Size, NULL, &Key, &DescSize, &Version);
   if (Status != EFI_BUFFER_TOO_SMALL || !DescSize || Size > MAX_UINTN - 2*EFI_PAGE_SIZE) {
     Status = EFI_DEVICE_ERROR;
@@ -161,21 +165,49 @@ STATIC NX_ANDROID_BOOT_PROTOCOL mRestartAndroid = { RequestAndroid };
 STATIC EFI_GUID mRecoveryGuid = NX_RECOVERY_BOOT_GUID;
 STATIC EFI_GUID mRamdiskGuid = NX_RECOVERY_RAMDISK_GUID;
 
-EFI_STATUS NxPublishNormalBoot(EFI_HANDLE *Handle, CONST VOID *Fdt, CONST UINT8 **Fat, UINTN *FatBytes)
+STATIC UINT64 ChosenAddress(CONST VOID *Fdt, INT32 Node, CONST CHAR8 *Name)
 {
-  UINT64 Runtime = ReadUnaligned64((UINT64 *)(mInfo->linux_header + 16));
-  UINT64 Packed = ReadUnaligned64((CONST UINT64 *)(UINTN)(NX_BASE + 16));
-  CONST UINT8 *Volume = (CONST UINT8 *)(UINTN)(NX_BASE + NX_FAT);
-  if (!nx_valid_fat(Volume, Packed - NX_FAT) ||
-      (Packed - NX_FAT == NX_FAT_LARGE && CompareMem(mInfo->fat_tag, NX_FAT_TAG, sizeof(mInfo->fat_tag))))
-    return EFI_COMPROMISED_DATA;
-  if (mInfo->signature != NX_SIGNATURE || mInfo->fdt != (UINTN)Fdt ||
-      !InTail(mInfo->fdt, mInfo->fdt_size, NX_BASE + Packed) || mInfo->fdt_size != FdtTotalSize(Fdt) ||
-      !InTail(mInfo->initrd, mInfo->initrd_size, NX_BASE + Packed) || mInfo->file_size < 64 ||
-      mInfo->file_size > Runtime || Runtime > NX_INFO ||
-      CompareMem(mInfo->linux_header + 56, "ARM\x64", 4)) return EFI_COMPROMISED_DATA;
-  *Fat = Volume;
-  *FatBytes = Packed - NX_FAT;
+  INT32 Size;
+  CONST VOID *Value = FdtGetProp(Fdt, Node, Name, &Size);
+  if (!Value) return 0;
+  if (Size == 8) return SwapBytes64(ReadUnaligned64(Value));
+  if (Size == 4) return SwapBytes32(ReadUnaligned32(Value));
+  return 0;
+}
+
+EFI_STATUS EFIAPI RecoveryFatEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
+{
+  STATIC CONST EFI_GUID Arg = {0xdaee82e6,0x8090,0x4e72,{0xbf,0xb9,0x78,0xc1,0x3c,0xd4,0xe3,0x59}};
+  EFI_HOB_GUID_TYPE *Hob = GetFirstGuidHob(&Arg);
+  EFI_HANDLE Device = NULL;
+  EFI_HANDLE *Handle = &Device;
+  CONST UINT64 *Box = (VOID *)(UINTN)0xA70FF000;
+  if (!Hob || GET_GUID_HOB_DATA_SIZE(Hob) < 8 || Box[0] != 0x314B44524E584E55ULL ||
+      Box[1] != 0xA8301000 || !Box[2] || Box[2] > (56U << 20) || (Box[2] & 4095) ||
+      Box[3] != CurrentEl() || (Box[4] & 5)) return EFI_COMPROMISED_DATA;
+  mImage = Box[1] + Box[2];
+  UINT64 Length = 37089200;
+  UINT64 Limit = mImage + Length;
+  CONST VOID *Fdt = (VOID *)(UINTN)ReadUnaligned64(GET_GUID_HOB_DATA(Hob));
+  if (!InTail((UINTN)Fdt, 40, Limit) || FdtCheckHeader(Fdt) ||
+      !InTail((UINTN)Fdt, FdtTotalSize(Fdt), Limit) ||
+      CompareMem((VOID *)(mImage + 56), "ARM\x64", 4) ||
+      ReadUnaligned64((UINT64 *)(mImage + 16)) > NX_INFO) return EFI_COMPROMISED_DATA;
+  INT32 Node = FdtPathOffset(Fdt, "/chosen");
+  if (Node < 0) return EFI_NOT_FOUND;
+  UINT64 Start = ChosenAddress(Fdt, Node, "linux,initrd-start");
+  UINT64 End = ChosenAddress(Fdt, Node, "linux,initrd-end");
+  if (Start >= End || !InTail(Start, End - Start, Limit) ||
+      !(End <= (UINTN)Fdt || Start >= (UINTN)Fdt + FdtTotalSize(Fdt))) return EFI_COMPROMISED_DATA;
+  mInfo->file_size = Length;
+  mInfo->entry_el = Box[3];
+  mInfo->entry_sctlr = Box[4];
+  mInfo->fdt = (UINTN)Fdt;
+  mInfo->fdt_size = FdtTotalSize(Fdt);
+  mInfo->initrd = Start;
+  mInfo->initrd_size = End - Start;
+  if (!InputCrc(&mInfo->kernel_crc, &mInfo->fdt_crc, &mInfo->initrd_crc) ||
+      mInfo->kernel_crc != (UINT32)Box[5]) return EFI_CRC_ERROR;
   if (NxRecoveryPresent((CONST UINT8 *)(UINTN)mInfo->initrd, mInfo->initrd_size)) {
     // Android leaves TWRP by resetting. TWRP alone receives the live handoff.
     return gBS->InstallMultipleProtocolInterfaces(Handle, &mBootGuid, &mRestartAndroid,

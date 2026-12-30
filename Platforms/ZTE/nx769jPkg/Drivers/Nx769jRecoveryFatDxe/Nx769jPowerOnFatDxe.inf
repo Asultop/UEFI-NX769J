@@ -7,7 +7,6 @@
   ENTRY_POINT = RecoveryFatEntry
 
 [Sources]
-  Nx769jRecoveryFatDxe.c
   AndroidBoot.c
   Trampoline.S
 
@@ -32,6 +31,3 @@
 
 [Depex]
   TRUE
-
-[BuildOptions]
-  *_*_*_CC_FLAGS = -DNX_NORMAL_BOOT

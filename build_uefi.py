@@ -47,7 +47,10 @@ def inspect(core, device, fd):
     data = fd.read_bytes()
     if len(data) != checks['FD_BYTES']:
         raise SystemExit('Wrong FD size')
-    print(checks['inventory'](bt, data))
+    nested = bt.fv_files(bt.compressed_volume(data)[4], 8)[2]
+    if len(bt.fv_files(data)[2]) != 2 or len(nested) != 43:
+        raise SystemExit('Unexpected in-place base FV inventory')
+    checks['validate_pe'](bt.loader_pe(data, '75ca63ad-fbae-4a06-92a0-f937c671251d'))
     menu = bt.loader_pe(data, checks['MENU_GUID'])
     checks['validate_pe'](menu)
     if menu != MENU.read_bytes():
@@ -69,8 +72,8 @@ def main():
     inputs(device)
     if not args.verify_only:
         cfg = tomllib.loads((ROOT / 'Resources/Configs/nx769j.toml').read_text())
-        run('make', '-B', '-C', ROOT / 'BootShim', 'REQUIRES_KERNEL_HEADER=1',
-            'FD_BASE=' + hex(cfg['uefi_fd']['base']), 'FD_SIZE=' + hex(cfg['uefi_fd']['size']))
+        if cfg['uefi_fd'] != dict(base=0xa8001000, size=0x300000):
+            raise SystemExit('Unexpected NX769J in-place FD geometry')
         run('bash', device / 'firmware/menu/build-selector.sh', '--power-on', core, MENU.parent,
             env=dict(os.environ, UNIXNU_EDK2=str(edk2), CLANG_BIN=str(clang) + '/'))
         run(core / 'unixnu', 'build', 'firmware', '-D', device, '--uefi', ROOT,

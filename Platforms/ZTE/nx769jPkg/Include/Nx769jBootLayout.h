@@ -10,7 +10,7 @@
 #define NX_FAT_LEGACY 0x04000000
 #define NX_FAT_LARGE  0x08000000
 #define NX_FAT_TAG    "NX769J-FAT-RAM02"
-#define NX_FD_ADDRESS 0xa7100000
+#define NX_FD_ADDRESS 0xa8001000
 #define NX_FD_SIZE    0x00300000
 #define NX_ENTRY_SCTLR_OFFSET 136
 /* Optional observations in unused boot-info padding. No boot decision uses them. */
